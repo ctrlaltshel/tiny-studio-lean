@@ -1,0 +1,9 @@
+{
+  "name": "tiny-studio",
+  "private": true,
+  "type": "module",
+  "description": "Tiny Studio: a kids' game studio web app. No build step; no dependencies.",
+  "scripts": {
+    "test": "node --test tests/run-tests.mjs"
+  }
+}
