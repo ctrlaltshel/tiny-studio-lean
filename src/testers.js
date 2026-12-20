@@ -1,6 +1,6 @@
 // Three simulated testers. Their notes come from the kid's real design choices.
 import { TESTERS, BUDGET_DAYS } from './content.js';
-import { buildCards, budget, doneCards, ENGINES } from './engine.js';
+import { buildCards, budget, doneCards, ENGINES, SOUND_CARD_IDS } from './engine.js';
 
 /**
  * Every observation the build supports. Each: { key, kind: 'good'|'problem', text, who?, fix? }
@@ -59,7 +59,9 @@ export function observations(p) {
   if (cut('ui-pause')) add({ key: 'noPause', kind: 'problem', who: 'ava', text: 'My mum called me for dinner and I couldn’t pause!' });
   if (p.features.music && !done.has('art-music')) add({ key: 'noMusic', kind: 'problem', who: 'maya', text: 'It’s really quiet. Some music would help.' });
   if (done.has('art-music')) add({ key: 'music', kind: 'good', who: 'maya', text: 'The music is so catchy!' });
-  if (cut('art-sounds')) add({ key: 'noSfx', kind: 'problem', who: 'ava', text: 'Nothing makes a sound when I jump or collect.' });
+  const cutSounds = SOUND_CARD_IDS.filter(cut);
+  if (cutSounds.length === SOUND_CARD_IDS.length) add({ key: 'noSfx', kind: 'problem', who: 'ava', text: 'Nothing makes a sound when I jump or collect.' });
+  else if (cutSounds.length) add({ key: 'someSfx', kind: 'problem', who: 'ava', text: 'Some things make a sound and some are silent. Weird!' });
   for (const [id, label] of [['art-hero', 'hero'], ['art-enemy', type === 'collector' ? 'enemy' : 'obstacle'], ['art-item', 'treasure']]) {
     if (cut(id)) add({ key: `grey-${id}`, kind: 'problem', who: 'leo', text: `Why is the ${label} still a grey box?` });
   }

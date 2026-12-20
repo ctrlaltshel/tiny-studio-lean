@@ -181,8 +181,9 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; 
 /* M6 wireframe */
 .wf-wrap { display: grid; gap: 10px; }
 .phone {
-  position: relative; width: min(100%, 300px); margin: 0 auto; background: #e4e4e4;
-  border: 10px solid #222; border-radius: 28px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+  position: relative; width: min(100%, 360px); margin: 0 auto; background: #e4e4e4;
+  border: 10px solid #222; border-radius: 28px; touch-action: none; user-select: none; -webkit-user-select: none;
+  /* No overflow: hidden here: a box at the screen edge keeps its whole 60px hit area (it spills onto the bezel, never off the page). */
 }
 .phone-play { position: absolute; inset: 30% 10% 35%; border: 2px dashed #bbb; border-radius: 8px; display: grid; place-items: center; color: #aaa; font-weight: 700; pointer-events: none; z-index: 0; }
 .wbox {
@@ -270,6 +271,12 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; 
   border-radius: 14px; font-weight: 800; font-size: 18px; touch-action: none; user-select: none; -webkit-user-select: none; padding: 0;
 }
 .gbtn.down { background: rgba(255, 210, 63, 0.85); }
+.player.two .stage { width: min(100vw, calc((100dvh - 230px) * 360 / 560)); }
+.pad2 { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; padding: 0 8px 6px; }
+.pad2[hidden] { display: none; }
+.pad2 .gbtn { position: static; width: 64px; height: 60px; background: rgba(120, 170, 255, 0.75); }
+.pad2 .gbtn.down { background: rgba(255, 210, 63, 0.85); }
+.p2-tag { width: 100%; margin: 0; text-align: center; font-weight: 800; font-size: 14px; color: #9cc0ff; }
 .player-end { position: absolute; left: 0; right: 0; bottom: 38%; display: flex; justify-content: center; gap: 8px; }
 .player-end[hidden] { display: none; }
 

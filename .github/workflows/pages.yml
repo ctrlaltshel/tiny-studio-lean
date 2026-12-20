@@ -30,8 +30,9 @@ jobs:
             npm run build
             if [ -d dist ]; then cp -r dist/. _site/; elif [ -d build ]; then cp -r build/. _site/; else echo "build script produced no dist/ or build/" >&2; exit 1; fi
           else
-            # Plain static site: publish repo files, minus repo metadata.
-            rsync -a --exclude .git --exclude .github --exclude node_modules --exclude _site ./ _site/
+            # Plain static site: publish repo files, minus repo metadata and the test pages
+            # (tests/ drives the app in an iframe and must never run against a kid's saved project).
+            rsync -a --exclude .git --exclude .github --exclude node_modules --exclude _site --exclude tests ./ _site/
           fi
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3

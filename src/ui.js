@@ -5,11 +5,14 @@ import {
 } from './content.js';
 import {
   isDone, isUnlocked, isLocked, milestoneIssues, availableTiles, rampCheck, wireframeIssues, wireframeIds, boxLabel, isButton,
-  artUnlocked, fixOptions, tileCount,
+  artUnlocked, fixOptions, tileCount, ART_ONLY_FEATURES, featureEditableAfterBuild, selftestLocked,
 } from './state.js';
 import {
-  ENGINES, ENGINE_IDS, engineFit, budget, cardMap, plannedDays, waitingFor, dayBlocks, cutBlocker, SIZE_DAYS,
+  ENGINES, ENGINE_IDS, engineFit, budget, cardMap, plannedDays, waitingFor, dayBlocks, cutBlocker, SIZE_DAYS, canRunArtBuild, needsEngineWork, soundCardId,
 } from './engine.js';
+import { playableLevels } from './game.js';
+
+export { ART_ONLY_FEATURES };
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -101,12 +104,10 @@ function m1(p) {
 }
 
 // ---------- M2 ----------
-// Features whose only cards are art/sound cards: their requirements can change until the art pass runs.
-export const ART_ONLY_FEATURES = ['sfx', 'music'];
-
 function m2(p) {
-  const frozen = (id) => p.board.built && (p.art.built || !ART_ONLY_FEATURES.includes(id));
-  const rows = FEATURES.map((f) => `<li class="feature"><div><b>${esc(f.name)}</b><span>${esc(f.line)}</span></div>
+  const frozen = (id) => p.board.built && !featureEditableAfterBuild(p, id);
+  const engineLocked = (id) => p.board.built && !p.art.built && ART_ONLY_FEATURES.includes(id) && needsEngineWork(p, id);
+  const rows = FEATURES.map((f) => `<li class="feature"><div><b>${esc(f.name)}</b><span>${esc(f.line)}</span>${engineLocked(f.id) ? `<span class="small">\u{1F512} ${esc(ENGINES[p.engine.id].name)} needs a “build it yourself” card for this, and the greybox is already built.</span>` : ''}</div>
     ${chips(`features.${f.id}`, [{ id: 'must', name: 'Must-have' }, { id: 'nice', name: 'Nice-to-have' }], p.features[f.id] || '', { disabled: frozen(f.id) })}</li>`).join('');
   const musts = FEATURES.filter((f) => p.features[f.id] === 'must').length;
   return section('Sort the features', `<ul class="features">${rows}</ul>
@@ -265,9 +266,7 @@ function m7(p, ui) {
     const waits = waitingFor(p, c, map);
     const days = plannedDays(c, meta);
     const tag = c.protect === 'must' ? '<em class="tag must">must-have</em>' : c.protect === 'core' ? '<em class="tag core">core</em>' : '';
-    const size = c.fixed != null
-      ? `<p class="small">Size set by the spec sheet: <b>${c.fixed + c.extra} day${c.fixed + c.extra > 1 ? 's' : ''}</b></p>`
-      : `<div class="sizes" role="group" aria-label="Size">${Object.keys(SIZE_DAYS).map((s) => `<button type="button" class="chip size${meta.size === s ? ' on' : ''}" aria-pressed="${meta.size === s}" data-act="size" data-id="${id}" data-size="${s}">${s}<small>${SIZE_DAYS[s] + c.extra}d</small></button>`).join('')}</div>`;
+    const size = `${c.specDays != null ? `<p class="small">\u{1F4CB} The ${esc(ENGINES[p.engine.id] ? ENGINES[p.engine.id].name : 'engine')} spec sheet says about ${c.specDays} day${c.specDays > 1 ? 's' : ''}. You make the estimate.</p>` : ''}${sizeChips(id, c, meta)}`;
     const cutting = ui.cutOpen === id;
     const blocker = cutting ? cutBlocker(p, id) : null;
     const cutUi = cutting ? (blocker
@@ -287,6 +286,10 @@ function m7(p, ui) {
     + section('Build the greybox', `<p>When every card is sized and the plan fits in ${BUDGET_DAYS} days, the studio builds the greybox one day at a time.</p>${btn('\u{1F528} Build the greybox', 'build', {}, 'primary', b.unsized.length || b.planTotal > BUDGET_DAYS ? 'disabled' : '')}`);
 }
 
+function sizeChips(id, c, meta) {
+  return `<div class="sizes" role="group" aria-label="Size">${Object.keys(SIZE_DAYS).map((s) => `<button type="button" class="chip size${meta.size === s ? ' on' : ''}" aria-pressed="${meta.size === s}" data-act="size" data-id="${id}" data-size="${s}">${s}<small>${SIZE_DAYS[s] + c.extra}d</small></button>`).join('')}</div>`;
+}
+
 function cutListSection(p, map) {
   const cut = Object.entries(p.board.cards).filter(([id, m]) => m.cut && map[id]);
   const reasonName = (r) => (r === 'cascade' ? 'Needs a card that was cut' : (CUT_REASONS.find((x) => x.id === r) || { name: r }).name);
@@ -302,13 +305,15 @@ function m8(p, ui) {
   const picks = PLAYTEST_PICKS.filter((x) => !x.type || x.type === type);
   const pick = ui.ptPick || null;
   const fixes = notes.filter((n) => n.fix).length;
+  const closed = selftestLocked(p);
   return section('Play your greybox', `<p>Everything is grey shapes. That is on purpose: test if it’s fun before spending days on looks.</p>
       ${btn('▶ Play my greybox', 'play', {}, 'primary')}<p class="small">Times played: ${p.selftest.plays}</p>`)
-    + section('What feels wrong?', `<div class="chips">${picks.map((x) => `<button type="button" class="chip${pick === x.id ? ' on' : ''}" data-act="pt-pick" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div>
+    + (closed ? `<p class="banner">\u{1F512} The art pass is built on top of this playtest, so the log is closed. New problems go to the outside testers in Milestone 10, and fixes then cost days.</p>` : '')
+    + section('What feels wrong?', `<fieldset class="plain"${closed ? ' disabled' : ''}><div class="chips">${picks.map((x) => `<button type="button" class="chip${pick === x.id ? ' on' : ''}" data-act="pt-pick" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div>
       ${pick ? `<p class="small">The fix: ${esc(picks.find((x) => x.id === pick).fix)}.</p>` : ''}
       <label for="ptnote">Note (optional)</label><textarea id="ptnote" maxlength="140" rows="2" placeholder="The second jump is too far.">${esc(ui.ptNote || '')}</textarea>
       <div class="row">${btn('\u{1F527} Log it and fix it', 'pt-log', { fix: 1 }, 'primary', pick ? '' : 'disabled')}${btn('Log it, skip the fix', 'pt-log', { fix: 0 }, '', pick ? '' : 'disabled')}</div>
-      <p class="hint">Fixing now is cheap: no days from the budget. Skipped problems may show up again with testers.</p>`)
+      <p class="hint">Fixing now is cheap: no days from the budget. Skipped problems may show up again with testers.</p></fieldset>`)
     + section('Playtest log', notes.length ? `<ul class="notes">${notes.map((n) => `<li class="${n.fix ? 'fix' : 'skip'}"><b>${esc((PLAYTEST_PICKS.find((x) => x.id === n.pick) || {}).name || n.pick)}</b>${n.note ? `: ${esc(n.note)}` : ''} <em>${n.fix ? '\u{1F527} fixing' : '⏭ skipped'}</em></li>`).join('')}</ul>` : '<p class="hint">No notes yet.</p>')
     + `<p class="banner ${fixes ? 'good' : ''}">${fixes ? `\u{1F513} ${fixes} fix${fixes > 1 ? 'es' : ''} logged. Art can unlock when you finish this milestone.` : '\u{1F512} Art is locked until you log at least one fix.'}</p>`;
 }
@@ -335,21 +340,25 @@ function m9(p, ui) {
     const log = p.board.artLog.find((e) => e.id === c.id);
     const cutting = ui.cutOpen === c.id;
     const blocker = cutting ? cutBlocker(p, c.id) : null;
-    return `<li class="${m.cut ? 'is-cut' : ''}"><div><b>${esc(c.title)}</b><br><small>${m.cut ? 'Cut: stays grey / silent' : log ? (log.late ? `⏰ guessed ${log.planned}, took ${log.actual}` : `✔ took ${log.actual} day${log.actual > 1 ? 's' : ''}`) : `${plannedDays(c, m)} day plan`}</small></div>
+    const days = plannedDays(c, m);
+    return `<li class="${m.cut ? 'is-cut' : ''}"><div><b>${esc(c.title)}</b><br><small>${m.cut ? 'Cut: stays grey / silent' : log ? (log.late ? `⏰ guessed ${log.planned}, took ${log.actual}` : `✔ took ${log.actual} day${log.actual > 1 ? 's' : ''}`) : days == null ? 'Needs a size' : `${days} day plan`}</small></div>
       ${a.built ? '' : m.cut ? btn('Bring back', 'restore', { id: c.id }) : btn('✂ Cut', 'cut-open', { id: c.id })}
+      ${!a.built && !m.cut && days == null ? sizeChips(c.id, c, m) : ''}
       ${cutting ? (blocker ? `<p class="flash ${blocker.kind}">${esc(blocker.reason)}</p>${blocker.kind === 'must' ? btn('Change requirements (Milestone 2)', 'open', { n: 2 }, 'primary') : ''}${btn('OK', 'cut-cancel')}` : `<div class="chips">${CUT_REASONS.map((r) => btn(esc(r.name), 'cut', { id: c.id, reason: r.id }, 'chip')).join('')}${btn('Keep it', 'cut-cancel', {}, 'chip')}</div>`) : ''}</li>`;
   }).join('');
-  const left = BUDGET_DAYS - b.greyDays - b.artDays;
+  const left = BUDGET_DAYS - b.greyDays - b.artDays - b.fixUsed;
+  const canArt = canRunArtBuild(p);
   return section('Palette', `<div class="chips">${ART.palettes.map((x) => `<button type="button" class="chip pal${a.palette === x.id ? ' on' : ''}" data-act="set" data-path="art.palette" data-value="${x.id}">${x.colors.map((c) => `<i style="background:${c}"></i>`).join('')}${esc(x.name)}</button>`).join('')}</div>`)
     + section('Hero parts', parts('hero'))
     + section(`${foe} parts`, parts('enemy'))
     + section('Collectible', `<p class="field">Shape</p>${chips('art.item.shape', ART.itemShapes, a.item.shape)}<p class="field">Color</p>${swatches('art.item.color', pal, a.item.color)}`)
     + section('Background', chips('art.background', ART.backgrounds, a.background))
-    + section('3 sound cues', Object.entries(SOUND_CUES).map(([k, cue]) => `<p class="field">${esc(cue.name)}</p><div class="chips">${cue.presets.map((s) => `<button type="button" class="chip${a.sounds[k] === s ? ' on' : ''}" data-act="sound" data-cue="${k}" data-value="${s}">▶ ${cap(s)}</button>`).join('')}</div>`).join(''))
+    + section('3 sound cues', Object.entries(SOUND_CUES).map(([k, cue]) => `<p class="field">${esc(cue.name)}${(p.board.cards[soundCardId(k)] || {}).cut ? ' (cut: stays silent)' : ''}</p><div class="chips">${cue.presets.map((s) => `<button type="button" class="chip${a.sounds[k] === s ? ' on' : ''}" data-act="sound" data-cue="${k}" data-value="${s}">▶ ${cap(s)}</button>`).join('')}</div>`).join(''))
     + section('Before and after', `<div class="ba"><figure><canvas id="before" width="360" height="560" aria-label="Greybox version"></canvas><figcaption>Before: greybox</figcaption></figure><figure><canvas id="after" width="360" height="560" aria-label="Art version"></canvas><figcaption>After: art pass</figcaption></figure></div>
       <p class="hint">Same game, two looks. The studio waited so the art went on things that won’t change.</p>`)
-    + section('Art cards and budget', `${renderDayRow(p, anim && anim.art ? anim : null)}<p>${a.built ? `Art pass done. ${Math.max(0, BUDGET_DAYS - b.used)} day${BUDGET_DAYS - b.used === 1 ? '' : 's'} left for fixes.` : left >= 0 ? `After art you’ll have ${left} day${left === 1 ? '' : 's'} left.` : `⚠ Art would run ${-left} day${-left > 1 ? 's' : ''} late. Cut some art cards or launch late.`}</p>
-      <ul class="cutlist">${artList}</ul>${a.built ? btn('▶ Play with art', 'play', {}, '') : btn('\u{1F3A8} Run the art pass', 'art-build', {}, 'primary', milestoneIssues(p, 9).length > 1 ? 'disabled' : '')}`);
+    + section('Art cards and budget', `${renderDayRow(p, anim && anim.art ? anim : null)}<p>${a.built ? `Art pass done. ${Math.max(0, BUDGET_DAYS - b.used)} day${BUDGET_DAYS - b.used === 1 ? '' : 's'} left for fixes.` : left >= 0 ? `After art you’ll have ${left} day${left === 1 ? '' : 's'} left.` : `⚠ Your art plan is ${-left} day${-left > 1 ? 's' : ''} over the ${BUDGET_DAYS}-day budget. Cut some art cards so it fits.`}</p>
+      ${!a.built && !canArt.ok ? `<p class="warn">${esc(canArt.reason)}</p>` : ''}
+      <ul class="cutlist">${artList}</ul>${a.built ? btn('▶ Play with art', 'play', {}, '') : btn('\u{1F3A8} Run the art pass', 'art-build', {}, 'primary', milestoneIssues(p, 9).length > 1 || !canArt.ok ? 'disabled' : '')}`);
 }
 
 // ---------- M10 ----------
@@ -383,7 +392,7 @@ function m11(p, ui) {
 
 function storeFacts(p) {
   const b = budget(p);
-  const levels = p.levels.filter((_, i) => p.board.greyboxLog.some((e) => e.id === `level${i + 1}`)).length + (p.board.greyboxLog.some((e) => e.id === 'bonusLevels') ? 7 : 0);
+  const levels = playableLevels(p).length; // same list the game plays
   return `${p.idea.type === 'collector' ? 'Collector' : 'Runner'} · ${levels} level${levels === 1 ? '' : 's'} · for ${p.idea.audience || 'everyone'} · made with ${ENGINES[p.engine.id] ? ENGINES[p.engine.id].name : '?'} in ${b.used} days`;
 }
 

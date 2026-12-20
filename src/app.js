@@ -2,25 +2,28 @@
 import { SCREEN, MIN_TAP, BUDGET_DAYS } from './content.js';
 import {
   createProject, reconcile, completeMilestone, isUnlocked, setTile, logPlaytestNote, runOutsidePlaytest, toggleFix,
-  milestoneIssues, isLocked,
+  milestoneIssues, isLocked, featureEditableAfterBuild, selftestLocked,
 } from './state.js';
 import { moveCard, cutCard, restoreCard, setSize, runGreyboxBuild, runArtBuild, budget } from './engine.js';
-import { buildGameConfig, previewConfig, createGame, step } from './game.js';
+import { buildGameConfig, previewConfig, createGame, step, P2 } from './game.js';
 import { drawGame } from './render.js';
 import { unlockAudio, playPreset, playEvent, startMusic, stopMusic } from './audio.js';
-import { speak, stopSpeaking, speechSupported, readableText } from './speech.js';
-import { loadProject, saveProject, clearProject } from './storage.js';
-import { renderTimeline, renderMilestone, renderStatus, esc, ART_ONLY_FEATURES } from './ui.js';
+import { speak, stopSpeaking, speechSupported, readableText, spokenText } from './speech.js';
+import { loadProject, saveProject, clearProject, storageKeyFor } from './storage.js';
+import { renderTimeline, renderMilestone, renderStatus, esc } from './ui.js';
 
 const store = (() => { try { return window.localStorage; } catch { return null; } })();
-let p = (store && loadProject(store)) || reconcile(createProject());
+// The UI smoke test runs the app with ?smoke=…, which saves under its own key and never touches a real project.
+const KEY = storageKeyFor(location.search);
+let p = (store && loadProject(store, KEY)) || reconcile(createProject());
 const ui = { flash: null, levelTab: 0, tileTool: null, selBox: null, cutOpen: null, ptPick: null, ptNote: '', buildAnim: null };
+let buildTimer = null;
 
 const $ = (s, el = document) => el.querySelector(s);
 const main = $('#main');
 const timeline = $('#timeline');
 
-function save() { if (store) saveProject(store, p); }
+function save() { if (store) saveProject(store, p, KEY); }
 
 function update(fn, { rerender = true } = {}) {
   fn(p);
@@ -134,7 +137,7 @@ const actions = {
     else openMilestone(n + 1);
   },
   set: (d) => update((q) => {
-    if (isLocked(q, q.current) && q.current <= 6 && !(q.current === 2 && artOnlyEditable(q, d.path))) return;
+    if (isLocked(q, q.current) && q.current <= 6 && !(q.current === 2 && d.path.startsWith('features.') && featureEditableAfterBuild(q, d.path.slice(9)))) return;
     let v = d.num ? Number(d.value) : d.value;
     setPath(q, d.path, v);
     ui.flash = null;
@@ -189,15 +192,19 @@ const actions = {
     if (issues.length) { flash(issues[0], 'warn'); render(); return; }
     const start = budget(p).greyDays;
     const r = runArtBuild(p);
+    if (!r.ok) { flash(r.reason, 'warn'); render(); return; }
     save();
     animateBuild(start, start + r.log.reduce((s, e) => s + e.actual, 0), true);
   },
   play: () => {
+    // Milestones 7 and 8 always play the greybox (grey and silent), even after the art pass is done.
+    const grey = p.current <= 8;
     if (p.current === 8) update((q) => { q.selftest.plays += 1; });
-    openPlayer(buildGameConfig(p), p.current === 8 ? 'Greybox' : p.current >= 11 ? 'Final game' : 'Your game');
+    openPlayer(buildGameConfig(p, { greybox: grey }), grey ? 'Greybox' : p.current >= 11 ? 'Final game' : 'Your game');
   },
   'pt-pick': (d) => { ui.ptPick = d.id; const t = $('#ptnote'); if (t) ui.ptNote = t.value; render(); },
   'pt-log': (d) => {
+    if (selftestLocked(p)) { flash('The self-playtest log is closed: the art pass is already built on top of it.', 'warn'); render(); return; }
     const note = ($('#ptnote') || {}).value || '';
     update((q) => { logPlaytestNote(q, ui.ptPick, note, d.fix === '1'); });
     ui.ptPick = null; ui.ptNote = '';
@@ -211,21 +218,24 @@ const actions = {
   say: (d, el) => { const sec = el.closest('[data-section]'); if (sec) speak(readableText(sec)); },
 };
 
-function artOnlyEditable(q, path) {
-  return !q.art.built && ART_ONLY_FEATURES.some((f) => path === `features.${f}`);
-}
-
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
+function stopBuildAnim() {
+  if (buildTimer) clearInterval(buildTimer);
+  buildTimer = null;
+  ui.buildAnim = null;
+}
+
 function animateBuild(from, to, art) {
+  stopBuildAnim();
   ui.buildAnim = { day: from, art };
   ui.flash = null;
   render();
-  const timer = setInterval(() => {
+  buildTimer = setInterval(() => {
+    if (!ui.buildAnim) { stopBuildAnim(); return; } // project was reset mid-build
     ui.buildAnim.day += 1;
     if (ui.buildAnim.day > to) {
-      clearInterval(timer);
-      ui.buildAnim = null;
+      stopBuildAnim();
       const b = budget(p);
       flash(art ? 'Art pass done!' : b.greyDays > b.planGrey ? `Greybox built in ${b.greyDays} days. That's ${b.greyDays - b.planGrey} more than you planned.` : `Greybox built in ${b.greyDays} days. Right on plan!`);
       if (b.used > BUDGET_DAYS) ui.flash.text += ` You're over the ${BUDGET_DAYS}-day budget.`;
@@ -241,7 +251,10 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el && !el.disabled) {
     const fn = actions[el.dataset.act];
+    // Read-aloud mode: a choice says its words (name and description) as it is picked.
+    const words = p.readAloud && el.dataset.act !== 'say' && main.contains(el) ? spokenText(el) || el.getAttribute('aria-label') : '';
     if (fn) { e.preventDefault(); fn(el.dataset, el); }
+    if (words) speak(words);
     return;
   }
   // Read-aloud mode: tap any line of text to hear it.
@@ -279,7 +292,9 @@ $('#reset').addEventListener('click', () => {
 });
 actions.reset = () => { if (window.confirm('Start a new project? This one will be deleted.')) resetProject(); };
 function resetProject() {
-  if (store) clearProject(store);
+  stopBuildAnim();
+  closePlayer(true);
+  if (store) clearProject(store, KEY);
   p = reconcile(createProject());
   Object.assign(ui, { flash: null, levelTab: 0, tileTool: null, selBox: null, cutOpen: null, ptPick: null, ptNote: '', buildAnim: null });
   render();
@@ -323,6 +338,7 @@ main.addEventListener('keydown', (e) => {
 const player = $('#player');
 const canvas = $('#game');
 const pad = $('#pad');
+const pad2 = $('#pad2');
 let loop = null;
 
 function openPlayer(cfg, title) {
@@ -345,18 +361,38 @@ function openPlayer(cfg, title) {
     el.style.width = `${(b.w / SCREEN.w) * 100}%`; el.style.height = `${(b.h / SCREEN.h) * 100}%`;
   };
   const labels = { up: '▲', down: '▼', left: '◀', right: '▶', jump: cfg.type === 'collector' ? 'Hop' : 'Jump', duck: cfg.type === 'collector' ? 'Hide' : 'Duck', dash: 'Dash' };
+  const holdButton = (el, key) => {
+    const on = (ev) => { ev.preventDefault(); input[key] = true; el.classList.add('down'); };
+    const off = (ev) => { ev.preventDefault(); input[key] = false; el.classList.remove('down'); };
+    el.addEventListener('pointerdown', on);
+    el.addEventListener('pointerup', off);
+    el.addEventListener('pointercancel', off);
+    el.addEventListener('pointerleave', off);
+  };
   for (const b of cfg.buttons) {
     const el = document.createElement('button');
     el.type = 'button'; el.className = 'gbtn'; el.textContent = labels[b.action] || b.action;
     el.setAttribute('aria-label', labels[b.action] || b.action);
     place(el, b);
-    const on = (ev) => { ev.preventDefault(); input[b.action] = true; el.classList.add('down'); };
-    const off = (ev) => { ev.preventDefault(); input[b.action] = false; el.classList.remove('down'); };
-    el.addEventListener('pointerdown', on);
-    el.addEventListener('pointerup', off);
-    el.addEventListener('pointercancel', off);
-    el.addEventListener('pointerleave', off);
+    holdButton(el, b.action);
     pad.appendChild(el);
+  }
+  // Player 2 gets their own pad with the same moves, under the game (only when 2 players was built).
+  pad2.innerHTML = '';
+  pad2.hidden = !cfg.twoPlayers;
+  player.classList.toggle('two', !!cfg.twoPlayers);
+  if (cfg.twoPlayers) {
+    const tag = document.createElement('p');
+    tag.className = 'p2-tag'; tag.textContent = 'Player 2';
+    pad2.appendChild(tag);
+    for (const b of cfg.buttons) {
+      const el = document.createElement('button');
+      el.type = 'button'; el.className = 'gbtn p2'; el.textContent = labels[b.action] || b.action;
+      el.setAttribute('aria-label', `Player 2 ${labels[b.action] || b.action}`);
+      el.dataset.p2 = b.action;
+      holdButton(el, `${P2}${b.action}`);
+      pad2.appendChild(el);
+    }
   }
   if (cfg.hud.pause) {
     const el = document.createElement('button');
@@ -369,16 +405,20 @@ function openPlayer(cfg, title) {
   best.textContent = cfg.saving ? `Best: ${p.bestScore}` : '';
   if (cfg.music) startMusic();
 
-  const keys = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', ' ': 'jump', w: 'up', s: 'down', a: 'left', d: 'right', Shift: 'dash', p: 'pause', Escape: 'pause' };
-  const kd = (e) => {
-    let k = keys[e.key];
-    if (!k) return;
-    if (cfg.type === 'runner' && e.key === 'ArrowUp') k = 'jump';
-    if (cfg.type === 'runner' && e.key === 'ArrowDown') k = 'duck';
-    if (cfg.type === 'collector' && e.key === 'z') k = 'duck';
-    input[k] = true; e.preventDefault();
+  // Player 1: arrows, Space (jump/hop), Shift (dash), Z (hide). With 2 players, Player 2 has W A S D, F (jump/hop), G (duck/hide), H (dash).
+  const keyAction = (key) => {
+    const k = key.length === 1 ? key.toLowerCase() : key;
+    const p1 = { ArrowUp: cfg.type === 'runner' ? 'jump' : 'up', ArrowDown: cfg.type === 'runner' ? 'duck' : 'down', ArrowLeft: 'left', ArrowRight: 'right', ' ': 'jump', Shift: 'dash', z: 'duck', p: 'pause', Escape: 'pause' };
+    const wasd = { w: cfg.type === 'runner' ? 'jump' : 'up', s: cfg.type === 'runner' ? 'duck' : 'down', a: 'left', d: 'right' };
+    if (p1[k]) return p1[k];
+    if (cfg.twoPlayers) {
+      const p2 = { ...wasd, f: 'jump', g: 'duck', h: 'dash' };
+      return p2[k] ? `${P2}${p2[k]}` : null;
+    }
+    return wasd[k] || null;
   };
-  const ku = (e) => { const k = keys[e.key]; if (!k) return; input[k] = false; if (cfg.type === 'runner') { if (e.key === 'ArrowUp') input.jump = false; if (e.key === 'ArrowDown') input.duck = false; } };
+  const kd = (e) => { const k = keyAction(e.key); if (!k) return; input[k] = true; e.preventDefault(); };
+  const ku = (e) => { const k = keyAction(e.key); if (!k) return; input[k] = false; };
   window.addEventListener('keydown', kd);
   window.addEventListener('keyup', ku);
 
@@ -398,7 +438,7 @@ function openPlayer(cfg, title) {
     }
     loop.raf = requestAnimationFrame(frame);
   };
-  loop = { raf: requestAnimationFrame(frame), kd, ku, restart: () => { g = createGame(cfg); endBox.hidden = true; } };
+  loop = { raf: requestAnimationFrame(frame), kd, ku, game: () => g, restart: () => { g = createGame(cfg); endBox.hidden = true; } };
 }
 
 function closePlayer(silent) {
@@ -410,6 +450,7 @@ function closePlayer(silent) {
   }
   stopMusic();
   player.hidden = true;
+  if (pad2) { pad2.hidden = true; pad2.innerHTML = ''; }
   document.body.classList.remove('playing');
   if (!silent) render();
 }
@@ -426,4 +467,4 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 
 render();
 document.documentElement.dataset.booted = 'true';
-window.__tinyStudio = { get project() { return p; }, MIN_TAP, esc };
+window.__tinyStudio = { get project() { return p; }, get game() { return loop && loop.game ? loop.game() : null; }, MIN_TAP, esc, readableText };

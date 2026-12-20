@@ -1,8 +1,8 @@
 // Canvas drawing for the game: greybox shapes before Milestone 9, parts-kit art after.
 import { ART, SCREEN, GRID } from './content.js';
-import { RUNNER, COLLECTOR, heroPos, enemyPos } from './game.js';
+import { RUNNER, COLLECTOR, heroPos, enemyPos, activeHeroes } from './game.js';
 
-const GREY = { bg: '#e4e4e4', ground: '#a8a8a8', hero: '#5a5a5a', enemy: '#7d7d7d', item: '#b9b9b9', wall: '#8c8c8c', line: '#4a4a4a' };
+const GREY = { bg: '#e4e4e4', ground: '#a8a8a8', hero: '#5a5a5a', hero2: '#3b3b3b', enemy: '#7d7d7d', item: '#b9b9b9', wall: '#8c8c8c', line: '#4a4a4a' };
 
 function palette(art) {
   return (ART.palettes.find((p) => p.id === art.palette) || ART.palettes[0]).colors;
@@ -71,9 +71,11 @@ function drawRunner(ctx, g, look) {
     } else if (t.kind === 'C') drawItem(ctx, x + t.w / 2, t.y + t.h / 2, 12, look);
     else if (t.kind === 'P') drawPower(ctx, x + t.w / 2, t.y + t.h / 2, look);
   }
-  const h = g.hero;
-  if (!(g.invuln > 0 && Math.floor(g.t * 12) % 2)) drawCharacter(ctx, R.heroX, h.y, h.w, h.h, look.hero ? look.art.hero : null, look, 'hero');
-  if (g.shield > 0) ring(ctx, R.heroX + h.w / 2, h.y + h.h / 2, h.h * 0.8);
+  for (const h of activeHeroes(g).slice().reverse()) {
+    const sx = R.heroX + (h.x - g.camX);
+    if (!(g.invuln > 0 && Math.floor(g.t * 12) % 2)) drawHero(ctx, sx, h.y, h.w, h.h, h.p, look);
+    if (g.shield > 0) ring(ctx, sx + h.w / 2, h.y + h.h / 2, h.h * 0.8);
+  }
 }
 
 function drawCollector(ctx, g, look) {
@@ -101,12 +103,28 @@ function drawCollector(ctx, g, look) {
     const size = { small: 0.6, medium: 0.76, big: 0.96 }[g.config.enemy.size] * s;
     drawCharacter(ctx, C.ox + ec * s + (s - size) / 2, C.oy + er * s + (s - size) / 2, size, size, look.enemy ? look.art.enemy : null, look, 'enemy');
   }
-  const [hr, hc] = heroPos(g);
   const hs = { small: 0.6, medium: 0.72, big: 0.86 }[g.config.hero.size] * s;
-  ctx.globalAlpha = g.hero.hiding ? 0.4 : g.invuln > 0 && Math.floor(g.t * 12) % 2 ? 0.3 : 1;
-  drawCharacter(ctx, C.ox + hc * s + (s - hs) / 2, C.oy + hr * s + (s - hs) / 2, hs, hs, look.hero ? look.art.hero : null, look, 'hero');
-  ctx.globalAlpha = 1;
-  if (g.shield > 0) ring(ctx, C.ox + hc * s + s / 2, C.oy + hr * s + s / 2, s * 0.55);
+  for (const h of activeHeroes(g)) {
+    const [hr, hc] = heroPos(g, h);
+    ctx.globalAlpha = h.hiding ? 0.4 : g.invuln > 0 && Math.floor(g.t * 12) % 2 ? 0.3 : 1;
+    drawHero(ctx, C.ox + hc * s + (s - hs) / 2, C.oy + hr * s + (s - hs) / 2, hs, hs, h.p, look);
+    ctx.globalAlpha = 1;
+    if (g.shield > 0) ring(ctx, C.ox + hc * s + s / 2, C.oy + hr * s + s / 2, s * 0.55);
+  }
+}
+
+/** Player 1 is the kid's hero. Player 2 is the same hero in the next palette color (darker grey in the greybox), marked "2". */
+function drawHero(ctx, x, y, w, h, p, look) {
+  if (p === 1) { drawCharacter(ctx, x, y, w, h, look.hero ? look.art.hero : null, look, 'hero'); return; }
+  if (look.hero) drawCharacter(ctx, x, y, w, h, { ...look.art.hero, color: (Number(look.art.hero.color) + 1) % 5 }, look, 'hero');
+  else {
+    ctx.fillStyle = GREY.hero2; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = GREY.line; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+  }
+  ctx.fillStyle = look.hero ? '#111' : '#fff';
+  ctx.font = `bold ${Math.max(11, Math.round(h * 0.4))}px system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('2', x + w / 2, look.hero ? y - 8 : y + h / 2);
 }
 
 function ring(ctx, x, y, r) {
@@ -216,6 +234,10 @@ function drawHud(ctx, g, look) {
   ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   const lv = g.config.levels[g.levelIndex];
   if (lv) ctx.fillText(lv.name, 8, g.type === 'collector' ? COLLECTOR.oy - 18 : RUNNER.groundY + 20);
+  if (g.config.twoPlayers && g.status !== 'empty') {
+    ctx.textAlign = 'right';
+    ctx.fillText(g.p2Joined ? 'Player 2 is in!' : 'Player 2: press a P2 button to join', SCREEN.w - 8, g.type === 'collector' ? COLLECTOR.oy + GRID.collector.rows * COLLECTOR.cell + 6 : RUNNER.groundY + 20);
+  }
 }
 
 function drawBanner(ctx, g) {

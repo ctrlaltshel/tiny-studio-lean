@@ -8,10 +8,13 @@ import {
 import {
   ENGINES, engineFit, buildCards, syncBoard, budget, setSize, moveCard, cutCard, restoreCard, cutBlocker, canStartBuild,
   runGreyboxBuild, runArtBuild, dayBlocks, waitingFor, cardMap, doneCards, levelTrueSize,
+  canRunArtBuild, featureBuilt, sizeForDays, SOUND_CARD_IDS, plannedDays,
 } from '../src/engine.js';
 import { testerNotes, observations } from '../src/testers.js';
-import { buildGameConfig, previewConfig, createGame, step, RUNNER } from '../src/game.js';
-import { serialize, deserialize, saveProject, loadProject, clearProject, STORAGE_KEY } from '../src/storage.js';
+import { buildGameConfig, previewConfig, createGame, step, RUNNER, tuningFrom, FIX_EFFECTS, playableLevels, spaceOut, activeHeroes } from '../src/game.js';
+import { serialize, deserialize, saveProject, loadProject, clearProject, STORAGE_KEY, SMOKE_KEY, storageKeyFor } from '../src/storage.js';
+import { featureEditableAfterBuild, selftestLocked } from '../src/state.js';
+import { readableText } from '../src/speech.js';
 import { RECIPES } from '../src/audio.js';
 
 // ---------- helpers ----------
@@ -74,11 +77,11 @@ export function planned(type = 'runner', engine = type === 'runner' ? 'sparkplug
   return p;
 }
 
-/** Size every card S and cut nice-to-haves until it fits, the way a careful kid would. */
+/** Size every card (engine cards from their spec sheet, the rest S) and cut nice-to-haves until it fits, the way a careful kid would. */
 export function planBoard(p) {
   const cards = syncBoard(p);
-  for (const c of cards) if (c.fixed == null) setSize(p, c.id, 'S');
-  for (const id of ['byo-twoPlayers', 'byo-saving', 'byo-tenLevels', 'bonusLevels', 'powerup', 'art-music', 'byo-music', 'ui-pause']) {
+  for (const c of cards) setSize(p, c.id, c.specDays != null ? sizeForDays(c.specDays) : 'S');
+  for (const id of ['byo-twoPlayers', 'byo-saving', 'byo-tenLevels', 'bonusLevels', 'powerup', 'art-music', 'byo-music', 'ui-pause', 'art-sound-hit', 'art-item', 'art-enemy']) {
     if (budget(p).planTotal <= BUDGET_DAYS - 2) break;
     if (p.board.cards[id] && !p.board.cards[id].cut) cutCard(p, id, 'tooMuch');
   }
@@ -213,20 +216,22 @@ export function defineTests(test, assert) {
     assert.equal(fit.fixedCost, 3);
     reconcile(p);
     const cards = cardMap(buildCards(p));
-    assert.equal(cards['byo-twoPlayers'].fixed, 3);
+    // Spec-sheet days are the true size; the kid still makes the estimate.
+    assert.equal(cards['byo-twoPlayers'].specDays, 3);
+    assert.equal(cards['byo-twoPlayers'].trueSize, 3);
     assert.equal(cards['byo-twoPlayers'].protect, 'must');
-    assert.equal(cards['byo-saving'].fixed, 2);
+    assert.equal(cards['byo-saving'].specDays, 2);
     assert.equal(cards['byo-saving'].protect, null);
-    assert.equal(cards.setup.fixed, 1);
+    assert.equal(cards.setup.specDays, 1);
   });
 
   test('engine fit: Atlas adds a day to every card and a 3-day setup', () => {
     const p = planned('runner', 'atlas');
     const cards = buildCards(p);
-    assert.equal(cards.find((c) => c.id === 'setup').fixed, 3);
+    assert.equal(cards.find((c) => c.id === 'setup').specDays, 3);
     assert.ok(cards.filter((c) => c.id !== 'setup').every((c) => c.extra === 1));
     assert.ok(!cards.some((c) => c.id.startsWith('byo-')));
-    for (const c of cards) if (c.fixed == null) setSize(p, c.id, 'S');
+    for (const c of cards) setSize(p, c.id, c.id === 'setup' ? 'L' : 'S');
     const b = budget(p);
     assert.equal(b.planTotal, 3 + (cards.length - 1) * 2);
     assert.ok(b.planTotal > BUDGET_DAYS, 'Atlas trap is visible on the board');
@@ -235,7 +240,7 @@ export function defineTests(test, assert) {
   test('cards come from milestones 4-6 plus engine and art cards', () => {
     const p = planned('runner', 'blockyard');
     const ids = buildCards(p).map((c) => c.id);
-    for (const id of ['setup', 'byo-jumping', 'byo-music', 'hero', 'enemy', 'item', 'jump', 'duck', 'level1', 'level2', 'level3', 'ui-score', 'ui-lives', 'ui-pause', 'ui-buttons', 'art-hero', 'art-enemy', 'art-item', 'art-bg', 'art-sounds', 'art-music']) {
+    for (const id of ['setup', 'byo-jumping', 'byo-music', 'hero', 'enemy', 'item', 'jump', 'duck', 'level1', 'level2', 'level3', 'ui-score', 'ui-lives', 'ui-pause', 'ui-buttons', 'art-hero', 'art-enemy', 'art-item', 'art-bg', 'art-sound-move', 'art-sound-collect', 'art-sound-hit', 'art-music']) {
       assert.ok(ids.includes(id), `missing card ${id}`);
     }
     const map = cardMap(buildCards(p));
@@ -247,13 +252,12 @@ export function defineTests(test, assert) {
     syncBoard(p);
     assert.equal(canStartBuild(p).ok, false);
     assert.match(canStartBuild(p).reason, /Size every card/);
-    assert.equal(setSize(p, 'setup', 'L').ok, false, 'engine cards are sized by the spec sheet');
-    for (const c of buildCards(p)) if (c.fixed == null) setSize(p, c.id, 'L');
+    for (const c of buildCards(p)) setSize(p, c.id, 'L');
     assert.ok(budget(p).planTotal > BUDGET_DAYS);
     assert.match(canStartBuild(p).reason, /budget is 20/);
     assert.equal(runGreyboxBuild(p).ok, false);
     planBoard(p);
-    for (const c of buildCards(p)) if (c.fixed == null) setSize(p, c.id, 'S');
+    for (const c of buildCards(p)) setSize(p, c.id, 'S');
     planBoard(p);
     assert.ok(budget(p).planTotal <= BUDGET_DAYS, `plan ${budget(p).planTotal}`);
     assert.equal(canStartBuild(p).ok, true);
@@ -434,6 +438,7 @@ export function defineTests(test, assert) {
     const cfg = buildGameConfig(p);
     assert.equal(cfg.levels.length, 2);
     assert.deepEqual(cfg.levels.map((l) => l.n), [1, 3]);
+    assert.deepEqual(cfg.levels.map((l) => l.name), ['Level 1', 'Level 2'], 'levels are renumbered, no gaps or duplicates');
     assert.equal(cfg.abilities.duck, false);
     assert.ok(!cfg.buttons.some((b) => b.action === 'duck'), 'no duck button');
     const g = createGame(cfg);
@@ -490,7 +495,10 @@ export function defineTests(test, assert) {
     const cfg = buildGameConfig(p);
     assert.equal(cfg.look.styled, true);
     assert.equal(cfg.look.hero, true);
-    assert.deepEqual(cfg.sounds, { move: 'boing', collect: 'ding', hit: 'fanfare' });
+    const picked = { move: 'boing', collect: 'ding', hit: 'fanfare' };
+    const builtCues = Object.keys(picked).filter((k) => doneCards(p).has('art-sound-' + k));
+    assert.ok(builtCues.length >= 2);
+    assert.deepEqual(cfg.sounds, Object.fromEntries(builtCues.map((k) => [k, picked[k]])), 'exactly the sound cues whose cards were built');
     const pre = previewConfig(p, { styled: false });
     assert.equal(pre.look.styled, false);
     assert.equal(pre.look.hero, false);
@@ -514,13 +522,17 @@ export function defineTests(test, assert) {
     reconcile(p);
     planBoard(p);
     runGreyboxBuild(p);
-    const r = cutCard(p, 'art-sounds', 'tooMuch');
-    assert.equal(r.ok, false);
-    assert.equal(r.kind, 'must');
+    for (const id of SOUND_CARD_IDS) {
+      const r = cutCard(p, id, 'tooMuch');
+      assert.equal(r.ok, false);
+      assert.equal(r.kind, 'must');
+    }
+    assert.equal(featureEditableAfterBuild(p, 'sfx'), true, 'sound effects are art-only, so they can still change');
     p.features.sfx = 'nice'; // scope change in Milestone 2 (still allowed for art-only features)
     reconcile(p);
-    assert.ok(cutCard(p, 'art-sounds', 'tooMuch').ok);
-    runArtBuild(p);
+    for (const id of SOUND_CARD_IDS) assert.ok(cutCard(p, id, 'tooMuch').ok);
+    p.art.sounds = { move: 'boing', collect: 'ding', hit: 'fanfare' };
+    assert.ok(runArtBuild(p).ok);
     assert.equal(buildGameConfig(p).sounds, null, 'cut sound cues are really gone');
   });
 
@@ -590,4 +602,282 @@ export function defineTests(test, assert) {
     clearProject(storage);
     assert.equal(loadProject(storage), null);
   });
+
+  // ---------- review fixes ----------
+
+  test('storage: test runs save under their own key and never touch a real project', () => {
+    assert.equal(storageKeyFor(''), STORAGE_KEY);
+    assert.equal(storageKeyFor('?smoke=123'), SMOKE_KEY);
+    assert.ok(SMOKE_KEY !== STORAGE_KEY);
+    const storage = memoryStorage();
+    const real = reconcile(createProject());
+    real.idea.pitch = 'My real game';
+    saveProject(storage, real);
+    const scratch = reconcile(createProject());
+    saveProject(storage, scratch, SMOKE_KEY);
+    clearProject(storage, SMOKE_KEY);
+    assert.equal(loadProject(storage, SMOKE_KEY), null);
+    assert.equal(loadProject(storage).idea.pitch, 'My real game', 'the real project survives a test reset');
+  });
+
+  test('art: the first color swatch (index 0) is a real pick', () => {
+    const p = planned('runner', 'sparkplug', assert);
+    planBoard(p);
+    runGreyboxBuild(p);
+    p.art.palette = 'sunny';
+    p.art.hero = { body: 'round', eyes: 'big', color: 0, accessory: 'hat' };
+    p.art.enemy = { body: 'square', eyes: 'dots', color: 0, accessory: 'none' };
+    p.art.item = { shape: 'star', color: 0 };
+    p.art.background = 'sky';
+    p.art.sounds = { move: 'boing', collect: 'ding', hit: 'bonk' };
+    assert.deepEqual(milestoneIssues(p, 9), ['Run the art pass.']);
+    p.art.hero.color = null;
+    assert.ok(milestoneIssues(p, 9).some((x) => /hero parts/.test(x)), 'no color picked is still flagged');
+  });
+
+  test('art pass: a restored art card must be sized, and the plan must fit the 20 days', () => {
+    const p = planned('runner', 'sparkplug');
+    planBoard(p);
+    p.board.cards['art-bg'].size = null; // cut before the kid ever sized it
+    assert.ok(cutCard(p, 'art-bg', 'tooMuch').ok);
+    assert.ok(runGreyboxBuild(p).ok);
+    assert.ok(restoreCard(p, 'art-bg').ok, 'art cards can come back before the art pass');
+    let r = runArtBuild(p);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /Size every art card/);
+    assert.equal(p.art.built, false);
+    // too big a plan is refused
+    for (const c of buildCards(p).filter((x) => x.art)) if (!p.board.cards[c.id].cut) setSize(p, c.id, 'L');
+    const b = budget(p);
+    assert.ok(b.greyDays + b.planArt > BUDGET_DAYS);
+    r = runArtBuild(p);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /budget/);
+    assert.equal(p.art.built, false);
+    // cut until it fits, then it runs
+    for (const c of buildCards(p).filter((x) => x.art)) {
+      if (canRunArtBuild(p).ok) break;
+      if (!p.board.cards[c.id].cut && !c.protect) cutCard(p, c.id, 'tooMuch');
+    }
+    assert.ok(canRunArtBuild(p).ok, canRunArtBuild(p).reason);
+    assert.ok(runArtBuild(p).ok);
+  });
+
+  test('2 players: built into Blockyard, a real second hero with its own controls', () => {
+    const p = planned('collector', 'blockyard');
+    planBoard(p);
+    runGreyboxBuild(p);
+    assert.ok(featureBuilt(p, 'twoPlayers'));
+    const cfg = buildGameConfig(p);
+    assert.equal(cfg.twoPlayers, true);
+    const g = createGame(cfg);
+    assert.equal(g.heroes.length, 2);
+    assert.equal(activeHeroes(g).length, 1, 'Player 2 joins when they press a button');
+    const p2 = g.heroes[1];
+    const start = [p2.r, p2.c];
+    for (let i = 0; i < 30; i++) step(g, { p2down: true }, 1 / 60);
+    assert.equal(g.p2Joined, true);
+    assert.ok(p2.r > start[0], 'Player 2 moved down with their own controls');
+    assert.equal(g.hero.r, 0, 'Player 1 did not move');
+    for (let i = 0; i < 30; i++) step(g, { right: true }, 1 / 60);
+    assert.ok(g.hero.c > 0, 'Player 1 still moves with their controls');
+  });
+
+  test('2 players: on Sparkplug only when "Build 2 players yourself" is built', () => {
+    const p = planned('runner', 'sparkplug');
+    planBoard(p); // cuts byo-twoPlayers
+    runGreyboxBuild(p);
+    assert.equal(buildGameConfig(p).twoPlayers, false, 'cut 2-player card: no Player 2');
+    assert.equal(createGame(buildGameConfig(p)).heroes.length, 1);
+    const q = planned('runner', 'sparkplug');
+    q.features.twoPlayers = 'must';
+    reconcile(q);
+    planBoard(q);
+    for (const id of ['ui-lives', 'ui-score', 'art-enemy', 'art-item', 'art-bg', 'level3']) {
+      if (budget(q).planTotal <= BUDGET_DAYS) break;
+      cutCard(q, id, 'tooMuch');
+    }
+    assert.ok(runGreyboxBuild(q).ok, canStartBuild(q).reason);
+    assert.ok(doneCards(q).has('byo-twoPlayers'));
+    const cfg = buildGameConfig(q);
+    assert.equal(cfg.twoPlayers, true);
+    const g = createGame(cfg);
+    step(g, { p2jump: true }, 1 / 60);
+    assert.equal(g.heroes[1].onGround, false, 'Player 2 jumps on their own button');
+    assert.equal(g.hero.onGround, true, 'Player 1 stays on the ground');
+  });
+
+  test('cut enemy and collectible cards are really gone from the levels', () => {
+    const p = planned('runner', 'sparkplug');
+    p.levels[0].goal = 'flag3';
+    setTile(p, 0, 1, 10, 'C'); setTile(p, 0, 1, 12, 'C');
+    planBoard(p);
+    assert.ok(cutCard(p, 'enemy', 'tooMuch').ok);
+    assert.ok(cutCard(p, 'item', 'tooMuch').ok);
+    runGreyboxBuild(p);
+    const cfg = buildGameConfig(p);
+    assert.deepEqual(cfg.spawn, { enemy: false, item: false });
+    const g = createGame(cfg);
+    assert.ok(!g.things.some((t) => t.kind === 'O'), 'no obstacles');
+    assert.ok(!g.things.some((t) => t.kind === 'C'), 'no treasure');
+    simulate(g, runnerBot, 15);
+    assert.ok(g.status !== 'retry', 'a "3 treasures" goal with no treasure card becomes "reach the flag"');
+    assert.equal(g.levelIndex > 0 || g.status === 'won' || g.status === 'levelDone', true);
+    // collector: the enemy can be cut, the collectible is the core of the game
+    const q = planned('collector', 'blockyard');
+    planBoard(q);
+    assert.equal(cutCard(q, 'item', 'tooMuch').ok, false, 'collectibles are core in a collector');
+    assert.ok(cutCard(q, 'enemy', 'tooMuch').ok);
+    runGreyboxBuild(q);
+    assert.equal(createGame(buildGameConfig(q)).enemy, null);
+  });
+
+  test('requirements changed after the build never sneak in engine work', () => {
+    const p = planned('collector', 'blockyard');
+    planBoard(p);
+    if (!p.board.cards['byo-music'].cut) assert.ok(cutCard(p, 'byo-music', 'tooMuch').ok);
+    assert.ok(p.board.cards['art-music'].cut, 'music art goes with its engine card');
+    runGreyboxBuild(p);
+    assert.equal(featureEditableAfterBuild(p, 'music'), false, 'Blockyard needs a build-it-yourself card for music');
+    assert.equal(featureEditableAfterBuild(p, 'sfx'), true);
+    const s = planned('runner', 'sparkplug');
+    planBoard(s); runGreyboxBuild(s);
+    assert.equal(featureEditableAfterBuild(s, 'music'), true, 'Sparkplug has music built in');
+    // Even if the requirement is forced, the game only gets music when the engine card is really built.
+    p.features.music = 'must';
+    reconcile(p);
+    assert.equal(p.board.cards['byo-music'].cut, false);
+    for (const c of buildCards(p).filter((x) => x.art)) if (!p.board.cards[c.id].size) setSize(p, c.id, 'S');
+    p.art.sounds = { move: 'boing', collect: 'ding', hit: 'bonk' };
+    for (const id of ['art-enemy', 'art-item', 'art-bg']) if (!canRunArtBuild(p).ok) cutCard(p, id, 'tooMuch');
+    assert.ok(runArtBuild(p).ok, canRunArtBuild(p).reason);
+    assert.ok(!doneCards(p).has('art-music'), 'music art waits on an engine card that was never built');
+    assert.equal(buildGameConfig(p).music, false);
+  });
+
+  test('levels: a "3 treasures" goal needs 3 treasures on the grid', () => {
+    const p = planned('runner', 'sparkplug');
+    p.levels[0].goal = 'flag3';
+    assert.ok(milestoneIssues(p, 5).some((x) => /Level 1's goal needs 3 treasures/.test(x)));
+    setTile(p, 0, 1, 10, 'C'); setTile(p, 0, 1, 12, 'C');
+    assert.ok(!milestoneIssues(p, 5).some((x) => /3 treasures/.test(x)));
+  });
+
+  test('levels: one list for the game and the store card, even with a cut level and 10 levels', () => {
+    const p = planned('collector', 'blockyard');
+    p.board.greyboxLog = ['setup', 'hero', 'enemy', 'item', 'level1', 'level2', 'bonusLevels'].map((id) => ({ id, actual: 0 }));
+    const lv = playableLevels(p);
+    assert.equal(lv.length, 9, '2 built levels + 7 remixes');
+    assert.equal(new Set(lv.map((l) => l.name)).size, 9, 'no duplicate level names');
+    assert.deepEqual(lv.map((l) => l.name), [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `Level ${n}`));
+    assert.equal(buildGameConfig(p).levels.length, lv.length);
+    p.board.greyboxLog.push({ id: 'level3', actual: 0 });
+    assert.equal(playableLevels(p).length, 10);
+  });
+
+  test('sizing: the kid estimates engine cards too, and each sound cue is its own card', () => {
+    const p = planned('runner', 'atlas');
+    syncBoard(p);
+    assert.ok(setSize(p, 'setup', 'S').ok, 'engine setup is estimated by the kid');
+    const map = cardMap(buildCards(p));
+    assert.equal(plannedDays(map.setup, p.board.cards.setup), 1);
+    for (const id of SOUND_CARD_IDS) assert.ok(map[id], `card ${id}`);
+    assert.ok(!map['art-sounds']);
+    const q = planned('runner', 'sparkplug');
+    planBoard(q);
+    setSize(q, 'setup', 'L');
+    runGreyboxBuild(q);
+    const e = q.board.greyboxLog.find((x) => x.id === 'setup');
+    assert.equal(e.planned, 3);
+    assert.equal(e.actual, 1, 'the true size from the spec sheet is revealed by the build');
+    assert.ok(cutCard(q, 'art-sound-hit', 'tooMuch').ok, 'one sound cue can be cut on its own');
+    q.art.sounds = { move: 'boing', collect: 'ding', hit: null };
+    assert.ok(!milestoneIssues(q, 9).some((x) => /sound/.test(x)), 'a cut cue does not need a pick');
+    runArtBuild(q);
+    assert.deepEqual(buildGameConfig(q).sounds, { move: 'boing', collect: 'ding' });
+  });
+
+  test('every launch fix really changes the game', () => {
+    const base = JSON.stringify(tuningFrom([]));
+    for (const e of FIX_EFFECTS) assert.ok(JSON.stringify(tuningFrom([e])) !== base, `fix ${e} does something`);
+    for (const type of ['runner', 'collector']) {
+      for (const engine of ['sparkplug', 'blockyard', 'atlas']) {
+        const p = planned(type, engine);
+        p.characters.hero.rule = 'lives1';
+        p.characters.enemy = { ...p.characters.enemy, speed: 'fast', size: 'big' };
+        for (const o of observations(p)) if (o.fix) assert.ok(FIX_EFFECTS.includes(o.fix.effect), `${o.key} uses a real effect (${o.fix.effect})`);
+      }
+    }
+  });
+
+  test('fix: "Space out the buttons" really separates crowded buttons', () => {
+    const p = planned('collector', 'blockyard');
+    const b = p.wireframe.boxes;
+    b['btn-up'] = { x: 100, y: 420, w: 64, h: 64 };
+    b['btn-down'] = { x: 166, y: 420, w: 64, h: 64 };
+    b['btn-left'] = { x: 232, y: 420, w: 64, h: 64 };
+    b['btn-right'] = { x: 100, y: 486, w: 64, h: 64 };
+    b['btn-jump'] = { x: 166, y: 486, w: 64, h: 64 };
+    planBoard(p);
+    runGreyboxBuild(p);
+    assert.ok(observations(p).some((o) => o.key === 'crowded'));
+    const gap = (a, c) => Math.max(Math.max(a.x, c.x) - Math.min(a.x + a.w, c.x + c.w), Math.max(a.y, c.y) - Math.min(a.y + a.h, c.y + c.h));
+    const minGap = (list) => Math.min(...list.flatMap((a, i) => list.slice(i + 1).map((c) => gap(a, c))));
+    assert.ok(minGap(buildGameConfig(p).buttons) < 8);
+    p.launch.fixes = [{ id: 'x', title: 'Space out the buttons', days: 1, effect: 'spaceButtons' }];
+    const after = buildGameConfig(p).buttons;
+    assert.ok(minGap(after) >= 8, `min gap ${minGap(after)}`);
+    for (const c of after) assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= 360 && c.y + c.h <= 560 && c.w >= 60, 'still on screen and tappable');
+    assert.equal(minGap(spaceOut([{ x: 0, y: 0, w: 60, h: 60 }, { x: 10, y: 0, w: 60, h: 60 }])) >= 8, true);
+  });
+
+  test('fix: "Polish the engine" makes jumps forgiving', () => {
+    const p = planned('runner', 'sparkplug');
+    planBoard(p);
+    runGreyboxBuild(p);
+    const tryLateJump = (cfg) => {
+      const g = createGame(cfg);
+      step(g, { jump: true }, 1 / 60);
+      let i = 0;
+      while (!(g.hero.vy > 0 && g.hero.y > RUNNER.groundY - g.hero.h - 12) && i++ < 200) step(g, {}, 1 / 60);
+      step(g, { jump: true }, 1 / 60); // pressed a moment before landing
+      for (let k = 0; k < 12 && !g.hero.onGround; k++) step(g, { jump: true }, 1 / 60);
+      for (let k = 0; k < 3; k++) step(g, {}, 1 / 60);
+      return g.hero.onGround === false && g.hero.vy < 0;
+    };
+    assert.equal(tryLateJump(buildGameConfig(p)), false, 'without the fix an early press is lost');
+    p.launch.fixes = [{ id: 'x', title: 'Polish the engine’s rough edges', days: 2, effect: 'smooth' }];
+    assert.equal(tryLateJump(buildGameConfig(p)), true, 'with the fix the jump is remembered and happens on landing');
+  });
+
+  test('greybox stays greybox: Milestone 8 play after art, and the playtest log closes', () => {
+    const p = fullRun('runner', assert);
+    const grey = buildGameConfig(p, { greybox: true });
+    assert.equal(grey.look.styled, false);
+    assert.equal(grey.look.hero, false);
+    assert.equal(grey.sounds, null);
+    assert.equal(grey.music, false);
+    assert.equal(buildGameConfig(p).look.styled, true);
+    assert.equal(selftestLocked(p), true);
+    const n = p.selftest.notes.length;
+    assert.equal(logPlaytestNote(p, 'tooEasy', 'free fix?', true), false);
+    assert.equal(p.selftest.notes.length, n, 'no free fixes after the art pass');
+  });
+
+  if (typeof document !== 'undefined') {
+    test('read aloud: section text includes the words on choice buttons', async () => {
+      const { renderMilestone } = await import('../src/ui.js');
+      const { GAME_TYPES } = await import('../src/content.js');
+      const p = reconcile(createProject());
+      const el = document.createElement('div');
+      el.innerHTML = renderMilestone(p, 1, {});
+      const sec = [...el.querySelectorAll('[data-section]')].find((x) => /Game type/.test(x.textContent));
+      const text = readableText(sec);
+      for (const t of Object.values(GAME_TYPES)) {
+        assert.ok(text.includes(t.name), `reads "${t.name}"`);
+        assert.ok(text.includes(t.line), `reads the ${t.name} description`);
+      }
+      assert.ok(!/Read aloud/.test(text), 'does not read the speaker button');
+    });
+  }
 }

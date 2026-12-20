@@ -2,6 +2,9 @@
 import { createProject, VERSION, reconcile } from './state.js';
 
 export const STORAGE_KEY = 'tiny-studio-project-v1';
+/** Test runs (?smoke=… in the URL) use their own key, so they can never erase a kid's saved project. */
+export const SMOKE_KEY = `${STORAGE_KEY}-smoke`;
+export const storageKeyFor = (search = '') => (new URLSearchParams(search).has('smoke') ? SMOKE_KEY : STORAGE_KEY);
 
 export function serialize(project) {
   return JSON.stringify({ app: 'tiny-studio', version: VERSION, project });
@@ -32,15 +35,15 @@ export function deserialize(text) {
   }
 }
 
-export function saveProject(storage, project) {
-  try { storage.setItem(STORAGE_KEY, serialize(project)); return true; } catch { return false; }
+export function saveProject(storage, project, key = STORAGE_KEY) {
+  try { storage.setItem(key, serialize(project)); return true; } catch { return false; }
 }
-export function loadProject(storage) {
+export function loadProject(storage, key = STORAGE_KEY) {
   try {
-    const text = storage.getItem(STORAGE_KEY);
+    const text = storage.getItem(key);
     return text ? deserialize(text) : null;
   } catch { return null; }
 }
-export function clearProject(storage) {
-  try { storage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+export function clearProject(storage, key = STORAGE_KEY) {
+  try { storage.removeItem(key); } catch { /* ignore */ }
 }

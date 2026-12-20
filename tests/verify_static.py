@@ -271,6 +271,10 @@ def check_css() -> None:
     check("touch-action: manipulation" in body, "styles.css: touch-action manipulation")
     check("touch-action: none" in body, "styles.css: touch-action none on game")
     check("overflow-x: hidden" in body, "styles.css: no horizontal overflow")
+    phone = re.search(r"\.phone\s*\{([^}]*)\}", body)
+    check(bool(phone) and "overflow: hidden" not in phone.group(1), "styles.css: .phone never clips the 60px wireframe hit areas")
+    wb = re.search(r"\.wbox::after\s*\{([^}]*)\}", body)
+    check(bool(wb) and "max(100%, 60px)" in wb.group(1), "styles.css: wireframe boxes have a 60px hit area")
     for u in re.findall(r"url\(([^)]+)\)", body):
         check(not u.strip("'\" ").startswith("/"), f"styles.css: url({u}) is relative")
 
@@ -287,6 +291,18 @@ def check_files() -> None:
     for f in (ROOT / "src").glob("*.js"):
         check(f"src/{f.name}" in listed, f"sw.js caches src/{f.name}")
     check(not (ROOT / "node_modules").exists(), "no node_modules (zero dependencies)")
+    # The service worker shares Cache Storage with every other app on the Pages origin.
+    check(re.search(r"const PREFIX = 'tiny-studio-lean-'", sw) is not None, "sw.js: caches use the tiny-studio-lean- prefix")
+    check("const CACHE = `${PREFIX}" in sw, "sw.js: cache name starts with the prefix")
+    act = re.search(r"addEventListener\('activate'.*?\n\}\);", sw, re.S)
+    check(bool(act) and "k.startsWith(PREFIX) && k !== CACHE" in act.group(0), "sw.js: activate only deletes this app's own old caches")
+    # Tests must never wipe a kid's saved project.
+    smoke = (ROOT / "tests/ui-smoke.mjs").read_text(encoding="utf-8")
+    check("localStorage.clear(" not in smoke, "ui-smoke.mjs: never calls localStorage.clear()")
+    check(re.search(r"localStorage\.removeItem\((?!SMOKE_KEY\))", smoke) is None, "ui-smoke.mjs: only removes its own SMOKE_KEY")
+    check("?smoke=" in smoke, "ui-smoke.mjs: loads the app in smoke mode (its own storage key)")
+    pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+    check("--exclude tests" in pages, "pages.yml: tests/ is not published to GitHub Pages")
     pkg_path = ROOT / "package.json"
     if pkg_path.exists():
         import json

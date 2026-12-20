@@ -1,6 +1,6 @@
 // Engines, task cards, budget, dependencies, cut list and the day-by-day build.
 // Pure functions over a project object (see state.js createProject).
-import { BUDGET_DAYS, MOVES, FEATURES } from './content.js';
+import { BUDGET_DAYS, MOVES, FEATURES, SOUND_CUES } from './content.js';
 
 export const SIZE_DAYS = { S: 1, M: 2, L: 3 };
 
@@ -100,7 +100,8 @@ const isMust = (p, f) => p.features[f] === 'must';
 
 /**
  * Build the full list of task cards from milestones 3-6 (+ art cards for milestone 9).
- * Each card: { id, title, group, trueSize, fixed?, deps[], needs[], art?, protect?, why? }
+ * Each card: { id, title, group, trueSize, specDays?, deps[], needs[], art?, protect?, why? }
+ *  - every card is sized S/M/L by the kid; trueSize is what the build reveals (spec-sheet days for engine cards)
  *  - deps: must be built before (ordering)
  *  - needs: hard link: if a needed card is cut, this card is cut too
  */
@@ -110,7 +111,8 @@ export function buildCards(project) {
   const cards = [];
   const add = (c) => cards.push({ deps: [], needs: [], protect: null, ...c });
 
-  add({ id: 'setup', title: `Set up ${eng.name}`, group: 'engine', fixed: eng.setup, trueSize: eng.setup, protect: 'core', line: 'Get the engine ready. The spec sheet sets this size.' });
+  // Engine cards are sized by the kid like every other card. The spec sheet days are the true size the build reveals.
+  add({ id: 'setup', title: `Set up ${eng.name}`, group: 'engine', specDays: eng.setup, trueSize: eng.setup, protect: 'core', line: `Get the engine ready. The spec sheet says ${eng.setup} day${eng.setup > 1 ? 's' : ''}.` });
 
   const fit = engineFit(project, eng.id);
   for (const m of fit.missing) {
@@ -119,12 +121,12 @@ export function buildCards(project) {
       id: `byo-${m.feature}`,
       title: `Build ${m.label.toLowerCase()} yourself`,
       group: 'engine',
-      fixed: m.days,
+      specDays: m.days,
       trueSize: m.days,
       deps: ['setup'],
       feature: m.feature,
       protect: core ? 'core' : isMust(project, m.feature) ? 'must' : null,
-      line: `${eng.name} is missing ${m.label.toLowerCase()}, so you build it. The spec sheet sets this size.`,
+      line: `${eng.name} is missing ${m.label.toLowerCase()}, so you build it. The spec sheet says ${m.days} days.`,
     });
   }
   const byo = (f) => (cards.some((c) => c.id === `byo-${f}`) ? [`byo-${f}`] : []);
@@ -134,7 +136,8 @@ export function buildCards(project) {
   add({ id: 'hero', title: `Hero: ${ch.hero.name || 'Hero'}`, group: 'character', trueSize: 1, deps: ['setup', ...byo('jumping').filter(() => type === 'runner')], protect: 'core' });
   const enemyRule = ch.enemy.rule;
   add({ id: 'enemy', title: `${type === 'runner' ? 'Obstacle' : 'Enemy'}: ${ch.enemy.name || 'Enemy'}`, group: 'character', trueSize: enemyRule === 'chase' || enemyRule === 'bounce' ? 2 : 1, deps: ['setup'] });
-  add({ id: 'item', title: `Collectible: ${ch.item.name || 'Treasure'}`, group: 'character', trueSize: ch.item.rule === 'life' ? 2 : 1, deps: ['setup'] });
+  // In a collector, grabbing items is the whole game, so the collectible is core there.
+  add({ id: 'item', title: `Collectible: ${ch.item.name || 'Treasure'}`, group: 'character', trueSize: ch.item.rule === 'life' ? 2 : 1, deps: ['setup'], protect: type === 'collector' ? 'core' : null });
   if (project.features.powerups) {
     add({ id: 'powerup', title: 'Power-up: shield', group: 'character', trueSize: 2, deps: ['setup'], feature: 'powerups', protect: isMust(project, 'powerups') ? 'must' : null });
   }
@@ -191,7 +194,10 @@ export function buildCards(project) {
   add({ id: 'art-enemy', title: `${type === 'runner' ? 'Obstacle' : 'Enemy'} art`, group: 'art', art: true, trueSize: 1, deps: ['enemy'], needs: ['enemy'] });
   add({ id: 'art-item', title: 'Collectible art', group: 'art', art: true, trueSize: 1, deps: ['item'], needs: ['item'] });
   add({ id: 'art-bg', title: 'Background', group: 'art', art: true, trueSize: 1, deps: [] });
-  add({ id: 'art-sounds', title: '3 sound cues', group: 'art', art: true, trueSize: 1, deps: [], feature: 'sfx', protect: artProtect('sfx') });
+  // Each of the 3 sound cues is its own card, so the kid sizes and cuts them one by one.
+  for (const [cue, def] of Object.entries(SOUND_CUES)) {
+    add({ id: soundCardId(cue), title: `Sound: ${def.name.toLowerCase()}`, group: 'art', art: true, trueSize: 1, deps: [], feature: 'sfx', cue, protect: artProtect('sfx') });
+  }
   if (project.features.music) {
     add({ id: 'art-music', title: 'Music track', group: 'art', art: true, trueSize: 1, deps: byo('music'), needs: byo('music'), feature: 'music', protect: artProtect('music') });
   }
@@ -201,18 +207,37 @@ export function buildCards(project) {
   return cards;
 }
 
+export const soundCardId = (cue) => `art-sound-${cue}`;
+export const SOUND_CARD_IDS = Object.keys(SOUND_CUES).map(soundCardId);
+
+/** The size a careful kid reads off a spec sheet: 1 day = S, 2 = M, 3 or more = L. */
+export const sizeForDays = (d) => (d >= 3 ? 'L' : d === 2 ? 'M' : 'S');
+
+/**
+ * Is a requirement really in the built game? Built into the engine, or its build-it-yourself card is in Done.
+ * A feature added after the greybox was built never gets its engine card, so it stays out.
+ */
+export function featureBuilt(project, feature, done = doneCards(project)) {
+  if (!project.features[feature]) return false;
+  const eng = ENGINES[project.engine.id];
+  if (!eng) return false;
+  if (eng.missing.some((m) => m.feature === feature)) return done.has(`byo-${feature}`);
+  return true;
+}
+/** Does this feature need build-it-yourself engine work on the picked engine? */
+export const needsEngineWork = (project, feature) => !!(ENGINES[project.engine.id] && ENGINES[project.engine.id].missing.some((m) => m.feature === feature));
+
 export function cardMap(cards) {
   return Object.fromEntries(cards.map((c) => [c.id, c]));
 }
 
 /** Days a card is planned to take (kid's size) or null if unsized. */
 export function plannedDays(card, meta) {
-  if (card.fixed != null) return card.fixed + card.extra;
   const d = SIZE_DAYS[meta && meta.size];
   return d ? d + card.extra : null;
 }
 export function actualDays(card) {
-  return (card.fixed != null ? card.fixed : card.trueSize) + card.extra;
+  return card.trueSize + card.extra;
 }
 
 export function cardMeta(project, id) {
@@ -384,7 +409,6 @@ export function setSize(project, id, size) {
   if (!SIZE_DAYS[size]) return { ok: false, reason: 'Sizes are S, M or L.' };
   const c = buildCards(project).find((x) => x.id === id);
   if (!c) return { ok: false, reason: 'That card is not on the board.' };
-  if (c.fixed != null) return { ok: false, reason: 'The engine spec sheet sets this card’s size.' };
   cardMeta(project, id).size = size;
   return { ok: true };
 }
@@ -449,9 +473,29 @@ export function runGreyboxBuild(project) {
   return { ok: true, log };
 }
 
+/** The art pass needs every live art card sized and a plan that fits what is left of the 20 days. */
+export function canRunArtBuild(project) {
+  if (!project.board.built) return { ok: false, reason: 'Build the greybox first.' };
+  if (project.art.built) return { ok: false, reason: 'The art pass is already done.' };
+  const b = budget(project);
+  const unsized = b.unsized.filter((c) => c.art);
+  if (unsized.length) return { ok: false, reason: `Size every art card first. ${unsized.length} art card${unsized.length > 1 ? 's' : ''} still need${unsized.length > 1 ? '' : 's'} a size.` };
+  const spent = b.greyDays + b.fixUsed;
+  if (b.planArt > 0 && spent + b.planArt > BUDGET_DAYS) {
+    const left = Math.max(0, BUDGET_DAYS - spent);
+    return { ok: false, reason: `Your art plan needs ${b.planArt} day${b.planArt > 1 ? 's' : ''} but only ${left} ${left === 1 ? 'is' : 'are'} left of the ${BUDGET_DAYS}-day budget. Cut ${spent + b.planArt - BUDGET_DAYS} day${spent + b.planArt - BUDGET_DAYS > 1 ? 's' : ''} of art.` };
+  }
+  return { ok: true };
+}
+
 export function runArtBuild(project) {
+  const ok = canRunArtBuild(project);
+  if (!ok.ok) return { ok: false, reason: ok.reason };
   const start = project.board.greyboxLog.reduce((s, e) => s + e.actual, 0);
-  const log = runCards(project, (c) => c.art, start);
+  const built = new Set(project.board.greyboxLog.map((e) => e.id));
+  const map = cardMap(buildCards(project));
+  // An art card whose greybox card never got built (e.g. music added after the build) can't be built either.
+  const log = runCards(project, (c) => c.art && c.needs.every((n) => built.has(n) || (map[n] && map[n].art)), start);
   project.board.artLog = log;
   project.art.built = true;
   return { ok: true, log };

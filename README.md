@@ -28,4 +28,4 @@ node --test tests/run-tests.mjs     # unit + end-to-end suite (node:test, zero d
 python tests/verify_static.py       # static checks, local sub-path server, and headless Chrome/Edge runs
 ```
 
-`verify_static.py` uses only the standard library. If Chrome or Edge is installed, it runs the same suite in the browser (`tests/browser.html`). It also runs a UI smoke test (`tests/ui-smoke.html`) that clicks through all 11 milestones at 390×844 and checks for 60px tap targets and horizontal overflow on every screen.
+`verify_static.py` uses only the standard library. If Chrome or Edge is installed, it runs the same suite in the browser (`tests/browser.html`). It also runs a UI smoke test (`tests/ui-smoke.html`) that clicks through all 11 milestones at 390×844 and checks for 60px tap targets and horizontal overflow on every screen. The smoke test loads the app with `?smoke=…`, which saves under its own `localStorage` key, so it never touches a real saved project. `tests/` is not published to GitHub Pages.

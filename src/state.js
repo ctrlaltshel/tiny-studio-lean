@@ -1,6 +1,6 @@
 // Project state and the 11-milestone state machine. Pure: no DOM, no storage.
 import { MILESTONES, FEATURES, MOVES, GRID, SCREEN, MIN_TAP, DIFFICULTIES, TILES, ART, SOUND_CUES, BUDGET_DAYS, ENEMY_RULES } from './content.js';
-import { syncBoard, budget, ENGINES, buildCards } from './engine.js';
+import { syncBoard, budget, ENGINES, buildCards, needsEngineWork, soundCardId } from './engine.js';
 import { testerNotes } from './testers.js';
 
 export const VERSION = 1;
@@ -55,6 +55,14 @@ export function buttonIds(p) {
 export function wireframeIds(p) {
   return ['score', 'lives', 'pause', ...buttonIds(p)];
 }
+// Features whose only cards are art/sound cards: their requirements can change until the art pass runs.
+export const ART_ONLY_FEATURES = ['sfx', 'music'];
+/**
+ * After the greybox is built, a requirement can only change if it needs no new greybox/engine work:
+ * art-only features, before the art pass, on an engine that already has them built in.
+ */
+export const featureEditableAfterBuild = (p, f) => ART_ONLY_FEATURES.includes(f) && !p.art.built && !needsEngineWork(p, f);
+
 export const isButton = (id) => id === 'pause' || id.startsWith('btn-');
 
 export function boxLabel(p, id) {
@@ -172,6 +180,7 @@ export function milestoneIssues(p, n) {
         req(hazards(lv) >= 1, `Level ${i + 1} needs at least one obstacle or wall.`, out);
         if (type === 'collector') req(tileCount(lv, 'O') === 1, `Level ${i + 1} needs an enemy start square.`, out);
         if (lv.goal === 'five') req(tileCount(lv, 'C') >= 5, `Level ${i + 1}'s goal is 5 items, so place at least 5.`, out);
+        if (lv.goal === 'flag3') req(tileCount(lv, 'C') >= 3, `Level ${i + 1}'s goal needs 3 treasures, so place at least 3 treasures. It has ${tileCount(lv, 'C')}.`, out);
       });
       break;
     }
@@ -188,10 +197,13 @@ export function milestoneIssues(p, n) {
     case 9: {
       const a = p.art;
       req(!!a.palette, 'Pick a palette.', out);
-      for (const who of ['hero', 'enemy']) req(a[who].body && a[who].eyes && a[who].color && a[who].accessory, `Choose all the ${who === 'hero' ? 'hero' : type === 'collector' ? 'enemy' : 'obstacle'} parts.`, out);
-      req(a.item.shape && a.item.color, 'Choose the collectible’s shape and color.', out);
+      // Color 0 (the first swatch) is a real pick, so check for "not picked" instead of truthiness.
+      const picked = (v) => v !== null && v !== undefined && v !== '';
+      for (const who of ['hero', 'enemy']) req(a[who].body && a[who].eyes && Number.isInteger(a[who].color) && a[who].accessory, `Choose all the ${who === 'hero' ? 'hero' : type === 'collector' ? 'enemy' : 'obstacle'} parts.`, out);
+      req(a.item.shape && Number.isInteger(a.item.color), 'Choose the collectible’s shape and color.', out);
       req(!!a.background, 'Pick a background.', out);
-      req(Object.keys(SOUND_CUES).every((k) => a.sounds[k]), 'Pick all 3 sound cues.', out);
+      const liveCues = Object.keys(SOUND_CUES).filter((k) => { const m = p.board.cards[soundCardId(k)]; return !(m && m.cut); });
+      req(liveCues.every((k) => picked(a.sounds[k])), liveCues.length === 3 ? 'Pick all 3 sound cues.' : `Pick your ${liveCues.length} sound cue${liveCues.length === 1 ? '' : 's'}.`, out);
       req(a.built, 'Run the art pass.', out);
       break;
     }
@@ -254,8 +266,13 @@ export function reconcile(p) {
 
 // ---------- Self-playtest ----------
 
+/** Self-playtest notes are free fixes, so they close once the art pass is built on top of them. */
+export const selftestLocked = (p) => !!p.art.built;
+
 export function logPlaytestNote(p, pick, note = '', fix = true) {
+  if (selftestLocked(p)) return false;
   p.selftest.notes.push({ id: `n${p.selftest.notes.length + 1}`, pick, note: String(note).slice(0, 140), fix: !!fix });
+  return true;
 }
 export const artUnlocked = (p) => isDone(p, 8) && p.selftest.notes.some((x) => x.fix);
 

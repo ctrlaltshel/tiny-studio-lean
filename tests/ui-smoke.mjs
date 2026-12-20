@@ -1,5 +1,9 @@
 // Clicks through all 11 milestones in the real app (in an iframe at 390x844, like an iPhone),
 // checking tap target sizes and horizontal overflow on every screen. Driven by verify_static.py.
+// The app is loaded with ?smoke=..., so it saves under SMOKE_KEY. This page only ever removes that key:
+// it never clears localStorage, so a kid's real saved project is safe even on the same origin.
+import { SMOKE_KEY, serialize } from '../src/storage.js';
+import { planned, planBoard } from './suite.mjs';
 const frame = document.getElementById('app');
 const list = document.getElementById('results');
 let pass = 0, fail = 0;
@@ -15,7 +19,9 @@ async function load() {
   await new Promise((r) => { frame.onload = r; });
   for (let i = 0; i < 100 && doc().documentElement.dataset.booted !== 'true'; i++) await wait(50);
   win().confirm = () => true;
+  win().addEventListener('error', (e) => { appErrors.push(String(e.message || e.error)); });
 }
+const appErrors = [];
 function click(sel) {
   const el = typeof sel === 'string' ? $(sel) : sel;
   if (!el) throw new Error(`missing element ${sel}`);
@@ -70,12 +76,17 @@ function nudge(dx, dy) {
 }
 
 async function run() {
-  localStorage.clear();
+  localStorage.removeItem(SMOKE_KEY);
   await load();
   log($$('.ms').length === 11, 'timeline has 11 milestones');
   log(!!$('meta[name=viewport][content*="viewport-fit=cover"]'), 'viewport meta');
   layoutCheck('M1');
   log(/New word: Milestone/.test($('#main').textContent) && /New word: Pitch/.test($('#main').textContent), 'M1 explains milestone and pitch');
+  {
+    const sec = $$('[data-section]').find((x) => /Game type/.test(x.querySelector('h3') ? x.querySelector('h3').textContent : ''));
+    const said = win().__tinyStudio.readableText(sec);
+    log(/Runner/.test(said) && /Collector/.test(said) && /runs to the right/.test(said) && /Seen from above/.test(said), `M1 read-aloud includes the game type names and descriptions (${said.slice(0, 80)}...)`);
+  }
 
   // M1
   set('idea.type', 'runner');
@@ -142,6 +153,22 @@ async function run() {
   $('#main').dispatchEvent(new (win().PointerEvent)('pointerup', { bubbles: true, clientX: r.left + 25, clientY: r.top + 5, pointerId: 2 }));
   log(project().wireframe.boxes.lives.x > before, 'M6 drag moves a box');
   log($$('.wbox.bad').length === 0, `M6 all flags fixed (${$('#main .issues') ? $('#main .issues').textContent : 'none'})`);
+  {
+    // Every wireframe button keeps a whole 60px hit area on the phone: centered on the box, never clipped.
+    const phone = $('#phone');
+    const pr = phone.getBoundingClientRect();
+    const clips = win().getComputedStyle(phone).overflow !== 'visible';
+    const bad = $$('.wbox.isbtn').filter((el) => {
+      const r = el.getBoundingClientRect();
+      const w = Math.max(60, r.width), h = Math.max(60, r.height);
+      const x = r.left + r.width / 2 - w / 2, y = r.top + r.height / 2 - h / 2;
+      const after = win().getComputedStyle(el, '::after');
+      const hitOk = parseFloat(after.width) >= 59.5 && parseFloat(after.height) >= 59.5;
+      const inside = clips ? x >= pr.left && y >= pr.top && x + w <= pr.right && y + h <= pr.bottom : x >= 0 && x + w <= 390;
+      return !hitOk || !inside;
+    });
+    log(bad.length === 0, `M6 every wireframe button has an unclipped 60px hit area at 390px${bad.length ? ' (bad: ' + bad.map((b) => b.dataset.box).join(', ') + ')' : ''}`);
+  }
   layoutCheck('M6');
   complete(6);
 
@@ -215,7 +242,17 @@ async function run() {
   click('[data-act="play"]');
   await wait(300);
   log(!$('#player').hidden, 'M11 Play Final Game opens the game');
+  log(!!win().__tinyStudio.game && win().__tinyStudio.game.config.look.styled === true, 'M11 final game has the art');
   click('#player-close');
+  // Going back to Milestone 8 still plays the greybox (grey and silent), and its log is closed.
+  click('[data-act="open"][data-n="8"]');
+  click('[data-act="play"]');
+  await wait(200);
+  const gg = win().__tinyStudio.game;
+  log(!!gg && gg.config.look.styled === false && gg.config.sounds === null && gg.config.music === false, 'M8 revisited after art still plays the greybox');
+  click('#player-close');
+  log(!!$('[data-act="pt-log"]') && $('[data-act="pt-log"]').closest('fieldset').disabled, 'M8 playtest log is closed after the art pass');
+  click('[data-act="open"][data-n="11"]');
   layoutCheck('M11');
   complete(11);
   log(!!$('.celebrate'), 'launch celebration shown');
@@ -224,6 +261,21 @@ async function run() {
   // Start over
   click('#reset');
   log(doneCount() === 0 && project().current === 1, 'Start over resets the project');
+
+  // Start over in the middle of a greybox build: the build timer stops cleanly, no errors.
+  const ready = planned('runner', 'sparkplug');
+  planBoard(ready);
+  ready.current = 7;
+  localStorage.setItem(SMOKE_KEY, serialize(ready));
+  await load();
+  appErrors.length = 0;
+  click('[data-act="build"]');
+  await wait(400);
+  click('#reset');
+  await wait(1500);
+  log(appErrors.length === 0, `Start over during a build throws no errors${appErrors.length ? ' (' + appErrors[0] + ')' : ''}`);
+  log(doneCount() === 0 && project().current === 1 && !project().board.built, 'Start over during a build leaves a fresh project');
+  localStorage.removeItem(SMOKE_KEY);
 }
 
 try { await run(); } catch (e) {

@@ -1,5 +1,8 @@
 // Offline cache. Paths are relative so it works under /tiny-studio-lean/ on GitHub Pages.
-const CACHE = 'tiny-studio-v1';
+// Several apps share the ctrlaltshel.github.io origin (and its Cache Storage), so every cache this app
+// makes starts with PREFIX, and activation only ever deletes this app's own old caches.
+const PREFIX = 'tiny-studio-lean-';
+const CACHE = `${PREFIX}v2`;
 const FILES = [
   './',
   './index.html',
@@ -23,7 +26,7 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // Network first so updates arrive; fall back to the cache when offline.
 self.addEventListener('fetch', (e) => {
