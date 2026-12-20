@@ -1,0 +1,10 @@
+{
+  "name": "Tiny Studio",
+  "short_name": "Tiny Studio",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f1ea",
+  "theme_color": "#2b2d42",
+  "icons": [{ "src": "./assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -1,3 +1,49 @@
-# Tiny Studio
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2b2d42">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Tiny Studio">
+  <meta name="description" content="Tiny Studio: take one small game from idea to launch the way a real studio does.">
+  <title>Tiny Studio</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./assets/icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1 class="brand"><img src="./assets/icon.svg" alt="" width="32" height="32"> Tiny Studio</h1>
+    <div class="top-actions">
+      <button type="button" class="btn small" id="read-toggle" aria-pressed="false">&#128264; Read aloud: off</button>
+      <button type="button" class="btn small" id="reset">Start over</button>
+    </div>
+  </header>
+  <nav id="timeline" class="timeline-wrap" aria-label="Milestones"></nav>
+  <main id="main">
+    <noscript><p class="banner">Tiny Studio needs JavaScript turned on.</p></noscript>
+  </main>
 
-See [SPEC.md](SPEC.md). This placeholder is replaced by the built app.
+  <div id="player" class="player" hidden role="dialog" aria-modal="true" aria-labelledby="player-title">
+    <div class="player-bar">
+      <h2 id="player-title">Your game</h2>
+      <span id="best" class="best"></span>
+      <button type="button" class="btn small" id="player-close" aria-label="Close the game">&#10005; Close</button>
+    </div>
+    <div class="stage">
+      <canvas id="game" aria-label="Your game"></canvas>
+      <div id="pad" class="pad-layer"></div>
+      <div id="player-end" class="player-end" hidden>
+        <button type="button" class="btn primary" id="player-again">Play again</button>
+        <button type="button" class="btn" id="player-done">Done</button>
+      </div>
+    </div>
+    <div id="pad2" class="pad2" hidden aria-label="Player 2 controls"></div>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

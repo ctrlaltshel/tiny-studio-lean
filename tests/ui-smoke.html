@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tiny Studio UI smoke test</title>
+  <style>body{font:14px system-ui,sans-serif;margin:0} iframe{width:390px;height:844px;border:0;display:block} .pass{color:#1d8a5b} .fail{color:#b00020;white-space:pre-wrap} body.shot #summary, body.shot #results{display:none}</style>
+</head>
+<body>
+  <p id="summary">Running...</p>
+  <ol id="results"></ol>
+  <iframe id="app" title="Tiny Studio under test"></iframe>
+  <script type="module" src="./ui-smoke.mjs"></script>
+</body>
+</html>
